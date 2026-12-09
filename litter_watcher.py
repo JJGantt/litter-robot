@@ -149,7 +149,7 @@ HEALTHCHECKS_URL = os.environ.get("HEALTHCHECKS_URL", "")
 
 # Publish robot status to Supabase (device_status table) for the status hub to read.
 SUPABASE_URL = os.environ.get("SUPABASE_URL", "")
-SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "")
+import sbauth  # noqa: E402 — the `litter` service login (sbauth.py)
 
 # Closet status light (Govee) — driven over the cloud API so the Fly watcher can reach it.
 GOVEE_API_KEY = os.environ.get("GOVEE_API_KEY", "")
@@ -230,7 +230,7 @@ _serial = None  # robot serial, set once connected; stamped onto persisted event
 def _persist_event(rec: dict) -> None:
     """Fire-and-forget a durable copy of a meaningful event to Supabase litter_events. Never raises.
     Runs on the main event loop, so it survives run_once() reconnects (only a process exit drops it)."""
-    if not (SUPABASE_URL and SUPABASE_KEY) or rec.get("event") in SKIP_PERSIST:
+    if not (SUPABASE_URL and sbauth.configured()) or rec.get("event") in SKIP_PERSIST:
         return
     try:
         asyncio.get_running_loop().create_task(_persist_event_async(rec))
@@ -258,8 +258,7 @@ async def _persist_event_async(rec: dict) -> None:
             async with httpx.AsyncClient(timeout=10) as client:
                 r = await client.post(
                     f"{SUPABASE_URL}/rest/v1/litter_events",
-                    headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
-                             "Content-Type": "application/json", "Prefer": "return=minimal"},
+                    headers=sbauth.headers({"Content-Type": "application/json", "Prefer": "return=minimal"}),
                     json=row,
                 )
             if r.status_code < 300:
@@ -339,14 +338,13 @@ async def heartbeat() -> None:
 
 async def publish_row(row: dict) -> None:
     """Upsert one device_status row to Supabase for the hub to read. Never raises."""
-    if not (SUPABASE_URL and SUPABASE_KEY):
+    if not (SUPABASE_URL and sbauth.configured()):
         return
     try:
         async with httpx.AsyncClient(timeout=10) as client:
             r = await client.post(
                 f"{SUPABASE_URL}/rest/v1/device_status?on_conflict=device",
-                headers={"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}",
-                         "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"},
+                headers=sbauth.headers({"Content-Type": "application/json", "Prefer": "resolution=merge-duplicates"}),
                 json={**row, "updated_at": now_iso()},
             )
         if r.status_code >= 300:
@@ -642,9 +640,9 @@ class Watcher:
         only, so every redeploy otherwise blanks the hub's "used" time until the next cat — the one
         thing that card is asked for. Display only: the dwell runs off its own monotonic clock, and
         whether a clean is owed comes from the robot's pending flag, never from these."""
-        if not (SUPABASE_URL and SUPABASE_KEY):
+        if not (SUPABASE_URL and sbauth.configured()):
             return
-        headers = {"apikey": SUPABASE_KEY, "Authorization": f"Bearer {SUPABASE_KEY}"}
+        headers = sbauth.headers()
         # A cycle START is a `status` event reading CLEAN_CYCLE — that catches a button press as well
         # as our own drive_clean, which is the same thing the in-memory stamp records.
         wanted = (("last_visit_at", "event=eq.visit"),

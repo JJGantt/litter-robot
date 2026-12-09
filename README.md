@@ -183,6 +183,7 @@ stricter than their defaults but not looser (the watcher refuses to start).
 | `PUBLISH_SECONDS` | 600 | Refresh `device_status` at least this often |
 | `RECONNECT_EVERY_S` | 600 | Recycle the Whisker connection this often |
 | `LOG_DIR` | ./logs | Log directory |
+| `SUPABASE_URL`, `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SVC_EMAIL` / `SUPABASE_SVC_PASSWORD` | — | The `litter` service login (`sbauth.py`; data-layer README § Service logins): reaches only `litter_events` and the robot's own `device_status` row (serial `LR4…`). Never the service key |
 
 ## Run
 
