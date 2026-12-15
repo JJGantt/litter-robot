@@ -1028,15 +1028,20 @@ REFRESH_TIMEOUT = 30
 # failure on 2026-08-13: no logs, no drive_clean, for a day). A periodic full reconnect bounds that.
 RECONNECT_EVERY_S = float(os.environ.get("RECONNECT_EVERY_S", 600))
 
+_connected = False   # set once run_once() has a robot, so main() can tell a healed blip from an outage
+
+
 async def run_once(watcher: "Watcher") -> None:
+    global _connected
     account = Account()
-    await asyncio.wait_for(account.connect(
-        username=os.environ["LITTER_USER"],
-        password=os.environ["LITTER_PASS"],
-        load_robots=True,
-    ), REFRESH_TIMEOUT)
-    try:
+    try:   # connect() inside the try: a connect that times out still closes its aiohttp session
+        await asyncio.wait_for(account.connect(
+            username=os.environ["LITTER_USER"],
+            password=os.environ["LITTER_PASS"],
+            load_robots=True,
+        ), REFRESH_TIMEOUT)
         robot = account.robots[0]
+        _connected = True
         watcher.robot = robot   # re-bind to the fresh robot; the watcher's trigger state persists
         global _serial
         _serial = robot.serial  # stamp persisted events with the device serial
@@ -1123,12 +1128,30 @@ async def main() -> None:
         log_event("gate_config_error", refused=bad)
         raise SystemExit(1)
     watcher = Watcher(None)   # created once so its trigger state (dirty/last_present/…) survives reconnects
+    global _connected
+    streak = 0
     while True:
+        _connected = False
         try:
             await run_once(watcher)
         except Exception as ex:
-            log_event("connection_error", error=_ex_text(ex))
+            streak = 1 if _connected else streak + 1
+            report_connection_failure(ex, streak)
             await asyncio.sleep(10)  # backoff, then reconnect
+        else:
+            streak = 0
+
+
+def report_connection_failure(ex: Exception, streak: int) -> None:
+    """streak counts failed attempts in a row, this one included (it restarts at 1 when the attempt
+    had connected). The first is retried 10 s later and almost always heals, so it is an occurrence,
+    counted against its watch; a second in a row means the cloud is not answering, and is an error."""
+    err = _ex_text(ex)
+    if streak == 1:
+        log_event("connection_retry", error=err)
+        ops.occurrence(f"connection_error: {err}")
+    else:
+        log_event("connection_error", error=err, failures=streak)
 
 
 if __name__ == "__main__":

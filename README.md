@@ -93,7 +93,9 @@ Whisker's [light codes guide](https://www.litter-robot.com/support/article/litte
   zero. A healthchecks.io ping, fed once per connection cycle, catches a dead watcher.
 - **Reports to the ops responder** (health/responder). Every `*_error` event, and every failed write
   to `litter_events`, is reported there as an error (a stale DIY-scene reload, which keeps the last good
-mapping, as an occurrence), and the polling loop beats once per pass, so a hung
+mapping, as an occurrence; so is a failed Whisker connection that is the first in a row, which the
+  retry 10 s later heals: `connection_retry`, and only a second failure in a row is a `connection_error`),
+  and the polling loop beats once per pass, so a hung
   `refresh()` goes quiet like a dead watcher. The reporter is the `ops-report` package
   (github.com/JJGantt/ops-report), pinned in `requirements.txt`; it needs the `OPS_TOKEN` and `OPS_URLS`
   Fly secrets.
