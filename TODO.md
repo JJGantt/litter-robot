@@ -15,3 +15,9 @@ Each of these changes when the robot is made to move, so each is a decision for 
   an owed clean still fires. `maybe_clean` ignores the display code on purpose. Of 461 cleans, two fired while
   `DC_CAT_DETECT_30M` was up (2026-11-02 19:04Z and 2026-11-16 19:49Z); both stalled on
   `CAT_SENSOR_INTERRUPTED` and were pressed. None fired within 800 s of a plain `DC_CAT_DETECT`.
+
+## Found while checking the watchlist
+
+- A cat spun on would be reported by nothing: the cloud's weight reads 0 with a cat on the scale.
+  `catDetectPending` in a cycle is the field to judge by.
+- A visit the robot never registers starts no clean, and nothing says so.
