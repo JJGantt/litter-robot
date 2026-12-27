@@ -51,7 +51,7 @@ lockout, while plain `DC_CAT_DETECT` is an ordinary cat standing on the scale an
 The press is **not** made on evidence that the box is empty — nothing in the cloud gives that, and
 the lockout means the robot sensed something for 30 minutes (on 2026-11-02 it flagged a visit while
 locked out, and four presses did not clear it). What makes it safe is what a short reset does to a
-parked globe: it clears the latch and does not start a cycle. Every one of the 42 presses logged
+parked globe: it clears the latch and does not start a cycle. Every one of the 71 presses logged
 from 2026-08-27 to 2026-11-02 was followed within 5-83 s by `DCX_CONFIRM` / `DC_MODE_IDLE`, with the
 status still `READY` or `DRAWER_FULL` and no cycle begun; two landed with `isCatDetectPending` up and
 it stayed up, which it would not if a cycle had started. Clearing the latch does let a clean that is

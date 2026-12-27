@@ -131,6 +131,7 @@ LOCKOUT_ALERT_AFTER = int(os.environ.get("LOCKOUT_ALERT_AFTER", 3))             
 # press, so the falling edge means "clean" and re-arms the next visit with no bookkeeping.
 CLEAN_DWELL_S = float(os.environ.get("CLEAN_DWELL_S", 15 * 60))    # min quiet after the last visit
 CLEAN_MIN_GAP_S = float(os.environ.get("CLEAN_MIN_GAP_S", 120))    # never re-fire within this of the last clean
+CLEAN_START_S = 300   # a clean we fired and no cycle this long after is reported (longest of 461 starts: 117 s)
 DRIVE_CLEANING = os.environ.get("DRIVE_CLEANING", "1") not in ("0", "false", "off", "no", "")
 LOG_DIR = Path(os.environ.get("LOG_DIR", BASE / "logs"))
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -315,9 +316,9 @@ async def push_app(title: str, body: str, kind: str = "litter") -> None:
             r = await client.post(HUB_NOTIFY_URL, headers={"X-Hub-Token": HUB_NOTIFY_TOKEN},
                                   json={"kind": kind, "title": title, "body": body})
             if r.status_code != 200:
-                log_event("app_push_error", status=r.status_code, detail=r.text[:120])
+                log_event("app_push_error", error=f"{r.status_code} {r.text[:120]}", title=title)
     except Exception as ex:
-        log_event("app_push_error", error=_ex_text(ex))
+        log_event("app_push_error", error=_ex_text(ex), title=title)
 
 
 async def notify(title: str, body: str, kind: str = "litter") -> None:
@@ -331,7 +332,7 @@ async def heartbeat() -> None:
         return
     try:
         async with httpx.AsyncClient(timeout=10) as client:
-            await client.get(HEALTHCHECKS_URL)
+            (await client.get(HEALTHCHECKS_URL)).raise_for_status()
     except Exception as ex:
         log_event("heartbeat_error", error=_ex_text(ex))
 
@@ -357,6 +358,15 @@ def _govee_ready() -> bool:
     return bool(GOVEE_API_KEY and GOVEE_LIGHT_SKU and GOVEE_LIGHT_DEVICE)
 
 
+def _govee_body(resp) -> dict:
+    """A Govee answer's JSON; raises when Govee refused, which it can also do inside an HTTP 200."""
+    resp.raise_for_status()
+    body = resp.json()
+    if body.get("code") not in (None, 200):
+        raise RuntimeError(f"Govee answered {body.get('code')}: {body.get('message') or body.get('msg')}")
+    return body
+
+
 async def _govee_ctrl(cap_type: str, instance: str, value) -> None:
     payload = {
         "requestId": str(uuid.uuid4()),
@@ -364,11 +374,11 @@ async def _govee_ctrl(cap_type: str, instance: str, value) -> None:
                     "capability": {"type": cap_type, "instance": instance, "value": value}},
     }
     async with httpx.AsyncClient(timeout=10) as client:
-        await client.post(
+        _govee_body(await client.post(
             "https://openapi.api.govee.com/router/api/v1/device/control",
             headers={"Govee-API-Key": GOVEE_API_KEY, "Content-Type": "application/json"},
             json=payload,
-        )
+        ))
 
 
 async def load_diy_scenes() -> None:
@@ -414,7 +424,9 @@ async def set_closet_light(scene: str) -> None:
         return
     sid = _DIY_SCENES.get(scene)
     if sid is None:
-        log_event("scene_missing", scene=scene, known=list(_DIY_SCENES))
+        # With no scenes at all the failed load has been reported already (diy_scenes_error).
+        log_event("scene_missing_error" if _DIY_SCENES else "scene_missing",
+                  error=f"no scene named {scene!r}", scene=scene, known=list(_DIY_SCENES))
         return
     try:
         await _govee_ctrl("devices.capabilities.on_off", "powerSwitch", 1)
@@ -442,7 +454,9 @@ async def get_light_state() -> "dict | None":
                 json=payload,
             )
         caps = {c["instance"]: c.get("state", {}).get("value")
-                for c in resp.json().get("payload", {}).get("capabilities", [])}
+                for c in _govee_body(resp).get("payload", {}).get("capabilities", [])}
+        if caps.get("powerSwitch") is None:   # read as "off", this would switch the light off afterwards
+            raise ValueError(f"no power state in the answer: {resp.text[:160]}")
         return {"power": caps.get("powerSwitch"), "brightness": caps.get("brightness"),
                 "colorRgb": caps.get("colorRgb"), "colorTempK": caps.get("colorTemperatureK")}
     except Exception as ex:
@@ -498,6 +512,7 @@ class Watcher:
         self.last_pending = None      # last isCatDetectPending read (None = no read yet this process)
         self.last_cat_weight = None   # last recorded pet weight (a change = a visit the SmartScale scored)
         self.last_clean_fired = None  # monotonic time we last issued start_cleaning()
+        self.clean_awaited = None     # monotonic time of a clean we fired whose cycle has not been seen yet
         self.last_clean_at = None     # epoch seconds a cycle last began (ours or a button press)
         self.not_sleeping_alerted = False  # alerted that the robot dropped out of sleep mode
         self.drawer_full_since = None      # monotonic time the waste drawer first read full
@@ -519,6 +534,14 @@ class Watcher:
         self.lockout_flagged = False       # locked out right now (drives the closet light)
         self.last_publish = None           # monotonic time device_status was last written
         self.published = None              # the row body last written (a change re-publishes at once)
+
+    async def press_reset(self, error_event: str) -> None:
+        """One reset press. pylitterbot answers False, without raising, when the robot refuses one."""
+        try:
+            if await self.robot.reset() is False:
+                log_event(error_event, error="the robot refused the reset command")
+        except Exception as ex:
+            log_event(error_event, error=_ex_text(ex))
 
     async def evaluate(self) -> None:
         # Single-flight: if an evaluation/reset is already in progress, skip;
@@ -655,7 +678,8 @@ class Watcher:
                     r = await client.get(
                         f"{SUPABASE_URL}/rest/v1/litter_events?select=ts&{query}"
                         f"&device=eq.{self.robot.serial}&order=ts.desc&limit=1", headers=headers)
-                    rows = r.json() if r.status_code < 300 else []
+                    r.raise_for_status()
+                    rows = r.json()
                     if rows:
                         setattr(self, field, datetime.fromisoformat(rows[0]["ts"]).timestamp())
         except Exception as ex:
@@ -731,10 +755,7 @@ class Watcher:
             self.last_press = now   # record BEFORE the press so spacing holds even if reset() throws
             self.press_count += 1
             log_event("reset_press", attempt=self.press_count, stuck_for=round(held), **snap)
-            try:
-                await self.robot.reset()
-            except Exception as ex:
-                log_event("reset_error", error=_ex_text(ex))
+            await self.press_reset("reset_error")
         if held >= STUCK_ALERT_SECONDS and (self.last_stuck_alert is None
                 or (now - self.last_stuck_alert) >= STUCK_REALERT_SECONDS):
             self.last_stuck_alert = now
@@ -811,10 +832,7 @@ class Watcher:
         self.scale_presses += 1
         log_event("scale_tare", attempt=self.scale_presses, held_min=round(held / 60),
                   spread=spread, **snap)
-        try:
-            await self.robot.reset()   # short reset press = zero the weight scale
-        except Exception as ex:
-            log_event("scale_tare_error", error=_ex_text(ex))
+        await self.press_reset("scale_tare_error")   # short reset press = zero the weight scale
 
         if self.scale_presses >= SCALE_ALERT_AFTER and not self.scale_alerted:
             # Reset is the manufacturer's own fix; if it will not take, the base is the suspect
@@ -850,9 +868,10 @@ class Watcher:
             stale snapshots), and never plain DC_CAT_DETECT, which is a cat on the scale right now;
           * an idle status (SCALE_IDLE_STATES): the globe is parked, not mid-cycle;
           * what a short reset press does in that state: it clears the latch (sometimes only after
-            several presses) and has never started a cycle. Every lockout_reset logged (42, 2026-08-27 to 2026-11-02) was followed by
+            several presses) and has never started a cycle. Every lockout_reset logged (71, 2026-08-27 to 2026-12-22) was followed by
             DCX_CONFIRM / DC_MODE_IDLE within 5-83s with the status still READY or DRAWER_FULL, and
-            no cycle began from a press; a cycle lasts minutes, so the idle poll (SLOW_POLL, seconds)
+            no cycle began from a press (the ones that began within 3 minutes of one followed our own
+            drive_clean); a cycle lasts minutes, so the idle poll (SLOW_POLL, seconds)
             cannot miss one.
             On 2026-11-02 two presses landed with isCatDetectPending up and it stayed up, which it
             would not have if a cycle had started (the robot clears it as any cycle starts).
@@ -890,10 +909,8 @@ class Watcher:
         self.last_lockout_press = now
         self.lockout_presses += 1
         log_event("lockout_reset", attempt=self.lockout_presses, held_min=round(held / 60), **snap)
-        try:
-            await self.robot.reset()   # short reset on a parked globe: clears the latch; no press has started a cycle
-        except Exception as ex:
-            log_event("lockout_reset_error", error=_ex_text(ex))
+        # Short reset on a parked globe: clears the latch; no press has started a cycle.
+        await self.press_reset("lockout_reset_error")
 
         if self.lockout_presses >= LOCKOUT_ALERT_AFTER and not self.lockout_alerted:
             self.lockout_alerted = True
@@ -921,7 +938,9 @@ class Watcher:
             elif self.last_pending and not pending:
                 self.dirty = False   # a cycle started (ours or a button press): nothing is owed now
                 self.last_clean_at = time.time()   # the robot's own confirmation that one began
+                self.clean_awaited = None
             self.last_pending = pending
+        self.check_clean_started(snap, now)
 
         if not snap.get("is_sleeping"):
             # Suppression dropped — the robot will auto-cycle on its own. Alert once (can't set via API).
@@ -991,10 +1010,27 @@ class Watcher:
         self.last_clean_fired = now
         log_event("drive_clean", dwell_min=round((now - self.last_present) / 60), **snap)
         try:
-            await self.robot.start_cleaning()
+            # False is pylitterbot's answer for a clean the robot refused. The flag it would have
+            # cleared stays up with no new edge, so nothing fires again until the next visit.
+            if await self.robot.start_cleaning() is False:
+                log_event("drive_clean_error", error="the robot refused the clean command")
+            else:
+                self.clean_awaited = now
             self.dirty = False
         except Exception as ex:
             log_event("drive_clean_error", error=_ex_text(ex))
+
+    def check_clean_started(self, snap: dict, now: float) -> None:
+        """A clean we fired must become a cycle; one that never does is reported, once. Reports only:
+        firing again is a cleaning rule, and there is none for this."""
+        if self.clean_awaited is None:
+            return
+        if snap["status"] in MID_CYCLE_STATES:
+            self.clean_awaited = None
+        elif now - self.clean_awaited >= CLEAN_START_S:
+            self.clean_awaited = None
+            log_event("clean_not_started_error",
+                      error=f"no cycle within {CLEAN_START_S // 60} min of the clean command", **snap)
 
     async def update_light(self, override: "str | None") -> None:
         """Take over the closet light to show `override`, or hand it back to the user.

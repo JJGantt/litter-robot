@@ -28,8 +28,8 @@ gates stand for a reading the cloud does not publish.
 `check_lockout` presses on the robot's own `DC_CAT_DETECT_30M` lockout on an idle box. Its safety
 does **not** come from the scale: a zero reading is what the cloud shows with a cat on it, and the
 lockout means the robot sensed something for 30 minutes. It comes from what a short reset does to a
-parked globe — every one of the 42 logged `lockout_reset` presses was answered by `DCX_CONFIRM` /
-`DC_MODE_IDLE` with the status still `READY`/`DRAWER_FULL` and no cycle started, including two that
+parked globe — every one of the 71 logged `lockout_reset` presses (to 2026-12-22) was answered by `DCX_CONFIRM` /
+`DC_MODE_IDLE` with the status still `READY`/`DRAWER_FULL` and no cycle started from the press, including two that
 landed with `isCatDetectPending` up and left it up (the robot clears that flag as any cycle starts).
 So keep the idle-status gate and the confirm dwell, and never widen it to another display code:
 `DC_CAT_DETECT` without the suffix is a live cat standing on the scale. Its `abs(w) <= SCALE_ZERO_TOL`
@@ -48,6 +48,13 @@ on a cycle looks like, and the scale gate there cannot see it (see below). The r
 episode hands-off. Do not drop that gate or shorten `STALL_CONFIRM_SECONDS` below the time the flag
 takes to rise (16s measured).
 `test_stall.py` pins it.
+
+## A command the robot refuses does not raise
+
+pylitterbot's `reset()` and `start_cleaning()` return `False` when the robot rejects them. Every press goes
+through `press_reset`, and `maybe_clean` checks its own; a new command must check too. A clean that was
+accepted and never becomes a cycle is `clean_not_started_error` (`check_clean_started`). Both only report:
+nothing fires the clean again until the next visit. `test_commands.py` pins this.
 
 ## The robot is held in Sleep Mode on purpose
 
