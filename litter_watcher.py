@@ -498,6 +498,8 @@ class Watcher:
         self.last_stuck_alert = None  # monotonic time of the last "still stuck" alert
         self.holding_logged = False   # logged "cat present, holding" once this episode
         self.cat_in_stall = False     # the robot flagged a cat during this stall: never press it
+        self.cycle_unflagged = False  # this cycle has been seen with no cat flagged
+        self.turning_flagged = False  # already recorded the globe turning with a cat flagged, this time
         self.controlling = False      # are we currently overriding the closet light?
         self.saved_light = None       # user's light state, captured before we took over
         self.last_override = None     # current override color while controlling
@@ -612,6 +614,7 @@ class Watcher:
                 self.offline_alerted = False
                 self.last_online_status = status
 
+            self.check_cat_in_turning_globe(snap)   # before check_stall, which clears the stall it reads
             await self.check_stall(snap, now)
 
             # ---- Phantom weight: an idle box whose scale never came back to zero. Left alone it
@@ -700,6 +703,32 @@ class Watcher:
         await publish_row(row)
         self.published = row
         self.last_publish = now
+
+    def check_cat_in_turning_globe(self, snap: dict) -> None:
+        """Record a globe that turns while the robot has a cat flagged. Reports only; never commands.
+        The flag rising in a turning globe is an error. A globe the robot set turning again after it
+        halted for a cat is an occurrence: that is what it does once the cat has gone, and the flag
+        stays up either way. The robot clears the flag as a cycle starts, so a flag not yet seen down
+        in this cycle is the visit before it."""
+        pending = snap.get("catDetectPending")
+        if snap["status"] not in ACTIVE_STATES:
+            self.cycle_unflagged = self.turning_flagged = False
+            return
+        if pending is False:
+            self.cycle_unflagged = True
+        turning = snap["status"] == "CLEAN_CYCLE" and snap.get("cycleStatus") not in (None, "CYCLE_IDLE")
+        if not (turning and pending):
+            self.turning_flagged = False
+            return
+        if self.turning_flagged or not self.cycle_unflagged:
+            return
+        self.turning_flagged = True
+        if self.cat_in_stall:
+            log_event("resumed_cat_flagged", **snap)
+            ops.occurrence("the robot resumed a cycle it had halted for a cat, with the cat still flagged")
+        else:
+            log_event("cat_in_turning_globe_error", presses=self.press_count,
+                      error="the robot flagged a cat while the globe was turning", **snap)
 
     async def check_stall(self, snap: dict, now: float) -> None:
         """Auto-reset ONLY a cycle that started but stalled mid-way (CAT_SENSOR_INTERRUPTED / PAUSED).

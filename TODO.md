@@ -18,6 +18,4 @@ Each of these changes when the robot is made to move, so each is a decision for 
 
 ## Found while checking the watchlist
 
-- A cat spun on would be reported by nothing: the cloud's weight reads 0 with a cat on the scale.
-  `catDetectPending` in a cycle is the field to judge by.
 - A visit the robot never registers starts no clean, and nothing says so.

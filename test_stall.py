@@ -107,6 +107,34 @@ async def main() -> int:
     presses, _ = await run(steady(snap(status="READY"), 0, 4000))
     check("a box that is not stalled is never pressed", presses, 0)
 
+    # A cat flagged while the globe turns is reported, and never answered with a command.
+    async def turning(frames):
+        """(errors, occurrences, presses) from evaluate's own order: the turning check, then the stall check."""
+        errors, seen = [], []
+        lw.ops.report, lw.ops.occurrence = (lambda m, **k: errors.append(m)), (lambda m, **k: seen.append(m))
+        w = lw.Watcher(FakeRobot())
+        for t, s in frames:
+            w.check_cat_in_turning_globe(s)
+            await w.check_stall(s, t)
+        return len(errors), len(seen), w.robot.presses
+
+    turn = snap(status="CLEAN_CYCLE")
+    flagged = snap(status="CLEAN_CYCLE", pending=True)
+    starting = {**flagged, "cycleStatus": "CYCLE_IDLE"}
+    check("a cat flagged in a turning globe is one error",
+          await turning(steady(turn, 0, 20) + steady(flagged, 20, 60)), (1, 0, 0))
+    check("a clean with no cat flagged reports nothing", await turning(steady(turn, 0, 120)), (0, 0, 0))
+    check("the visit's flag, still up as its clean starts, reports nothing",
+          await turning(steady(starting, 0, 10) + steady(flagged, 10, 13) + steady(turn, 13, 120)), (0, 0, 0))
+    check("a globe the robot resumes after halting for a cat is an occurrence, each time it does",
+          await turning(steady(turn, 0, 5) + steady(snap(pending=True), 5, 20) + steady(flagged, 20, 24)
+                        + steady(snap(pending=True), 24, 40) + steady(flagged, 40, 60)), (0, 2, 0))
+    check("our own press turning the globe on a cat is an error",
+          await turning(steady(turn, 0, 5) + steady(snap(), 5, 70) + steady(flagged, 70, 90)), (1, 0, 1))
+    check("a cat on the box after the clean ended reports nothing",
+          await turning(steady(turn, 0, 60) + steady(snap(status="CLEAN_CYCLE_COMPLETE", pending=True), 60, 90)),
+          (0, 0, 0))
+
     check("the default gates start", lw.loosened_gates(), [])
     saved = lw.STALL_CONFIRM_SECONDS
     lw.STALL_CONFIRM_SECONDS = 30

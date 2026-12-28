@@ -49,6 +49,10 @@ episode hands-off. Do not drop that gate or shorten `STALL_CONFIRM_SECONDS` belo
 takes to rise (16s measured).
 `test_stall.py` pins it.
 
+`check_cat_in_turning_globe` reports the same flag seen while the globe turns, and commands nothing: rising
+there is `cat_in_turning_globe_error`; a cycle the robot itself resumed with the flag still up is the
+occurrence `resumed_cat_flagged`, since the flag stays up whether or not the cat has gone.
+
 ## A command the robot refuses does not raise
 
 pylitterbot's `reset()` and `start_cleaning()` return `False` when the robot rejects them. Every press goes
